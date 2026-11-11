@@ -1,0 +1,16 @@
+# data: raw and interim stay local
+data/raw/
+data/interim/
+*.zip
+
+# python / jupyter
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.venv/
+venv/
+.env
+
+# OS
+.DS_Store
+Thumbs.db
