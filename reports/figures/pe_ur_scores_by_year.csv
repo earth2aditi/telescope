@@ -1,0 +1,49 @@
+hospital,star_measure,2019,2020,2021,2022,2023,2024,2025,2026
+F.F. Thompson,Care transition,81.0,80.0,83.0,80.0,78.0,82.0,82.0,
+F.F. Thompson,Cleanliness & quietness,82.0,81.5,83.0,78.5,78.5,79.0,80.5,78.5
+F.F. Thompson,Communication about medicines,76.0,77.0,77.0,74.0,70.0,75.0,75.0,77.0
+F.F. Thompson,Discharge information,89.0,86.0,89.0,84.0,84.0,87.0,86.0,87.0
+F.F. Thompson,Doctor communication,91.0,90.0,90.0,89.0,89.0,92.0,92.0,93.0
+F.F. Thompson,Nurse communication,91.0,90.0,92.0,90.0,89.0,92.0,92.0,92.0
+F.F. Thompson,Overall rating & recommend,88.5,87.5,90.5,87.0,85.5,89.5,88.5,89.0
+F.F. Thompson,Staff responsiveness,85.0,83.0,84.0,81.0,80.0,85.0,81.0,
+Highland,Care transition,82.0,82.0,81.0,80.0,79.0,79.0,80.0,
+Highland,Cleanliness & quietness,81.0,81.0,80.5,77.5,74.5,75.5,79.0,77.5
+Highland,Communication about medicines,77.0,76.0,75.0,74.0,72.0,74.0,73.0,75.0
+Highland,Discharge information,89.0,88.0,90.0,86.0,86.0,83.0,84.0,83.0
+Highland,Doctor communication,93.0,92.0,91.0,91.0,91.0,90.0,91.0,91.0
+Highland,Nurse communication,92.0,91.0,91.0,90.0,88.0,89.0,89.0,90.0
+Highland,Overall rating & recommend,90.5,89.5,89.0,87.5,85.0,85.0,86.5,87.0
+Highland,Staff responsiveness,84.0,82.0,83.0,77.0,75.0,76.0,77.0,
+Jones Memorial,Care transition,80.0,81.0,80.0,81.0,79.0,80.0,81.0,
+Jones Memorial,Cleanliness & quietness,76.5,82.0,82.5,86.5,87.0,85.0,86.5,87.0
+Jones Memorial,Communication about medicines,79.0,78.0,77.0,77.0,75.0,75.0,77.0,79.0
+Jones Memorial,Discharge information,87.0,89.0,87.0,90.0,87.0,87.0,90.0,88.0
+Jones Memorial,Doctor communication,91.0,91.0,88.0,93.0,91.0,91.0,90.0,93.0
+Jones Memorial,Nurse communication,91.0,92.0,91.0,91.0,92.0,91.0,92.0,93.0
+Jones Memorial,Overall rating & recommend,84.0,86.0,84.5,85.5,87.0,86.5,88.0,89.0
+Jones Memorial,Staff responsiveness,82.0,86.0,79.0,85.0,83.0,85.0,84.0,
+Noyes,Care transition,79.0,80.0,79.0,77.0,78.0,79.0,80.0,
+Noyes,Cleanliness & quietness,80.0,80.5,78.0,79.0,77.5,81.5,81.0,80.0
+Noyes,Communication about medicines,78.0,77.0,74.0,80.0,73.0,72.0,76.0,77.0
+Noyes,Discharge information,89.0,86.0,88.0,88.0,84.0,88.0,87.0,86.0
+Noyes,Doctor communication,89.0,89.0,90.0,86.0,85.0,85.0,88.0,91.0
+Noyes,Nurse communication,90.0,91.0,89.0,91.0,89.0,90.0,91.0,92.0
+Noyes,Overall rating & recommend,84.5,85.0,85.5,82.5,82.5,83.0,86.5,86.0
+Noyes,Staff responsiveness,85.0,85.0,81.0,81.0,80.0,80.0,83.0,
+St. James,Care transition,80.0,77.0,,80.0,76.0,78.0,80.0,
+St. James,Cleanliness & quietness,83.5,82.0,,87.5,82.5,87.0,84.5,85.0
+St. James,Communication about medicines,80.0,68.0,,73.0,73.0,71.0,74.0,78.0
+St. James,Discharge information,90.0,77.0,,86.0,85.0,90.0,85.0,87.0
+St. James,Doctor communication,94.0,93.0,,93.0,90.0,92.0,91.0,90.0
+St. James,Nurse communication,92.0,90.0,,90.0,88.0,89.0,90.0,92.0
+St. James,Overall rating & recommend,83.0,83.0,,88.5,83.5,86.5,87.0,89.0
+St. James,Staff responsiveness,87.0,88.0,,82.0,79.0,80.0,83.0,
+Strong Memorial,Care transition,82.0,81.0,82.0,83.0,81.0,81.0,81.0,
+Strong Memorial,Cleanliness & quietness,79.0,78.0,77.0,76.5,77.0,74.5,75.5,75.0
+Strong Memorial,Communication about medicines,77.0,77.0,77.0,76.0,75.0,76.0,74.0,75.0
+Strong Memorial,Discharge information,89.0,89.0,89.0,88.0,88.0,87.0,88.0,86.0
+Strong Memorial,Doctor communication,91.0,92.0,91.0,91.0,91.0,91.0,92.0,90.0
+Strong Memorial,Nurse communication,92.0,92.0,91.0,91.0,90.0,90.0,92.0,90.0
+Strong Memorial,Overall rating & recommend,89.5,89.5,89.5,89.0,87.5,87.5,87.0,86.5
+Strong Memorial,Staff responsiveness,84.0,85.0,81.0,82.0,81.0,81.0,83.0,

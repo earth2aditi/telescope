@@ -1,0 +1,9 @@
+Star Rating measure,HCAHPS linear score ID(s),How used,Years available
+Nurse communication,H_COMP_1,single item,2019–2026
+Doctor communication,H_COMP_2,single item,2019–2026
+Staff responsiveness,H_COMP_3,single item,"2019–2025 (retired by CMS, Jan 2026)"
+Communication about medicines,H_COMP_5,single item,2019–2026
+Discharge information,H_COMP_6,single item,2019–2026
+Care transition,H_COMP_7,single item,"2019–2025 (retired by CMS, Jan 2026)"
+Cleanliness & quietness,H_CLEAN + H_QUIET,average of 2 items,2019–2026
+Overall rating & recommend,H_HSP_RATING + H_RECMND,average of 2 items,2019–2026
