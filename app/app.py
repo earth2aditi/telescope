@@ -94,7 +94,31 @@ DELTA_F = [f"d_{s}" for s in GSHORT.values()]
 
 TE_STAR = ["ED_2B", "IMM_3", "OP_2", "OP_3B", "OP_8", "OP_10", "OP_13", "OP_18B",
            "OP_22", "OP_23", "OP_29", "OP_33", "PC_01", "SEP_1"]
+# Direction of each measure. Every Patient experience (HCAHPS) measure is higher-is-better, plus the
+# measures listed here. Everything else (death, readmission and infection rates, ED times, overuse
+# of imaging, early elective delivery) is lower-is-better.
 HIGHER_BETTER = {"IMM_3", "OP_2", "OP_23", "OP_29", "OP_33", "SEP_1"}  # plus all of PE
+
+
+def better_change(change, higher_better):
+    """Re-sign a change so + always means better: mortality down = +, satisfaction up = +."""
+    change = np.asarray(change, float)
+    return np.where(np.asarray(higher_better, bool), change, -change)
+
+
+def forecast_outlook(current, forecast, higher_better, noise=0.0):
+    """'improving' / 'worsening' only when the better-direction change beats the backtest error."""
+    if pd.isna(current) or pd.isna(forecast):
+        return None
+    gain = float(better_change(forecast - current, higher_better))
+    if gain > noise:
+        return "improving"
+    if gain < -noise:
+        return "worsening"
+    return "holding steady"
+
+
+OUTLOOK_STYLE = {"improving": "#2166ac", "worsening": "#d6604d", "holding steady": "#888"}
 
 # data release used for each year, and the releases where CMS refreshed the stars
 REL = {2019: "2019-10-31", 2020: "2020-10-16", 2021: "2021-10-27", 2022: "2022-10-06",
@@ -211,7 +235,7 @@ def _walk_csvs(zf, prefix=""):
 
 
 def _norm_cols(df):
-    df.columns = [c.replace("\ufeff", "").strip().lower() for c in df.columns]
+    df.columns = [c.replace("﻿", "").strip().lower() for c in df.columns]
     return df
 
 
@@ -604,7 +628,8 @@ STATUS_COLORS = {"Better": "#2166ac", "Same": "#80cdc1", "Worse": "#d6604d"}
 
 
 def mname(m):
-    return MEASURE_NAMES.get(m, m if " " in m else "")
+    return (MEASURE_NAMES.get(m) or MEASURE_NAMES.get(re.sub(r"_SIR$", "", m))
+            or (m if " " in m else ""))
 
 
 @st.cache_data(show_spinner="Building the hospital snapshot…")
@@ -622,7 +647,7 @@ def snapshot_table(measures_path, data_root, min_meas, fid, year):
     p = S[S.archive_year.eq(year - 1) & S.facility_id.eq(fid)].set_index("measure").score.rename("prev score")
     T = h.join(nat).join(ny).join(p)
     chg = T.score - T["prev score"]
-    better_dir = np.where(T.higher_better, chg, -chg)
+    better_dir = better_change(chg, T.higher_better.astype(bool))  # + = better, whichever way the measure runs
     T["trend"] = np.select([better_dir > 0, better_dir < 0], ["Improved", "Declined"],
                            np.where(T["prev score"].isna(), "New", "Unchanged"))
     # effective weight: group weight split evenly over the hospital's measures in that group,
@@ -634,13 +659,21 @@ def snapshot_table(measures_path, data_root, min_meas, fid, year):
     return T.reset_index()
 
 
-def card_html(r, fc_val):
+def card_html(r, fc):
+    """fc = None, or {"value": forecast, "mae": backtest error for this measure}."""
     color = STATUS_COLORS[r.status]
     arrow = {"Improved": "▲", "Declined": "▼", "Unchanged": "＝", "New": "•"}[r.trend]
     tcol = {"Improved": "#2166ac", "Declined": "#d6604d"}.get(r.trend, "#888")
     fmt = (lambda v: "–" if pd.isna(v) else (f"{v:,.0f}" if abs(v) >= 100 else f"{v:,.2f}"))
-    fc_cell = (f'<div><div class="lab">Forecast {FC_YEAR}</div><div class="val">{fmt(fc_val)}</div></div>'
-               if fc_val is not None else "")
+    fc_cell, fc_foot = "", ""
+    if fc is not None:
+        out = forecast_outlook(r.score, fc["value"], r.higher_better, fc.get("mae", 0.0))
+        ocol = OUTLOOK_STYLE.get(out, "#888")
+        fc_cell = (f'<div><div class="lab">Forecast {FC_YEAR}</div>'
+                   f'<div class="val" style="color:{ocol}">{fmt(fc["value"])}</div>'
+                   f'<div class="lab" style="color:{ocol};opacity:1">{out or ""}</div></div>')
+        if out:
+            fc_foot = f' · <span style="color:{ocol}">forecast {out}</span>'
     html = f"""
 <div class="mcard">
   <div class="top"><span class="mid">{r.measure}</span>
@@ -652,7 +685,7 @@ def card_html(r, fc_val):
     <div><div class="lab">Weight</div><div class="val">{r.weight:.3f}</div></div>
     {fc_cell}
   </div>
-  <div class="foot"><span style="color:{tcol}">{arrow} {r.trend}</span> since last year ·
+  <div class="foot"><span style="color:{tcol}">{arrow} {r.trend}</span> since last year{fc_foot} ·
     {'higher' if r.higher_better else 'lower'} is better · z {r.z:+.2f}</div>
 </div>"""
     return " ".join(line.strip() for line in html.splitlines())  # no indents: markdown would show them as code
@@ -699,7 +732,9 @@ if not Path(measures_path).exists():
     st.stop()
 
 S, G, H, E, NAMES = reconstruct(measures_path, data_root, int(min_meas))
-st.sidebar.caption(load_measures(measures_path, data_root).attrs.get("hwm_note", ""))
+_hwm_note = load_measures(measures_path, data_root).attrs.get("hwm_note", "")
+if _hwm_note.startswith("⚠"):  # only speak up when Hybrid_HWM is missing
+    st.sidebar.warning(_hwm_note)
 MT = model_table(measures_path, int(min_meas), data_root, pub_cache)
 if MT is None:
     st.sidebar.warning("No published stars found, so the Overall tab is off. "
@@ -825,21 +860,35 @@ with tabs[0]:
              "Domain": C.assign(o=C.group.map(GROUPS.index)).sort_values(["o", "measure"])}[sort]
 
         fcs = {}
-        if year == LAST_YEAR:  # attach the next-year forecast to each card
+        if year == LAST_YEAR:  # attach the next-year forecast (and its backtest error) to each card
             for g in C.group.unique():
                 MF = measure_forecast(measures_path, data_root, int(min_meas), g)
-                if MF is not None and not MF["fc"].empty:
-                    f = MF["fc"][MF["fc"].facility_id.eq(fid)]
-                    fcs.update(dict(zip(f.measure, f.forecast)))
+                if MF is None or MF["fc"].empty:
+                    continue
+                mae = (MF["val"].groupby("measure")["model MAE"].mean()
+                       if not MF["val"].empty else pd.Series(dtype=float))
+                f = MF["fc"][MF["fc"].facility_id.eq(fid)]
+                for m, v in zip(f.measure, f.forecast):
+                    fcs[m] = {"value": v, "mae": float(mae.get(m, 0.0))}
         st.markdown(CARD_CSS, unsafe_allow_html=True)
+        if fcs:
+            outs = pd.Series([forecast_outlook(r.score, fcs[r.measure]["value"], r.higher_better,
+                                               fcs[r.measure]["mae"])
+                              for r in C.itertuples() if r.measure in fcs], dtype=object).value_counts()
+            st.markdown(f"**{FC_YEAR} forecast:** "
+                        f"<span style='color:#2166ac'>{outs.get('improving', 0)} improving</span> · "
+                        f"<span style='color:#d6604d'>{outs.get('worsening', 0)} worsening</span> · "
+                        f"{outs.get('holding steady', 0)} holding steady", unsafe_allow_html=True)
         cols = st.columns(3)
         for i, r in enumerate(C.itertuples()):
-            cols[i % 3].markdown(card_html(r, fcs.get(r.measure) if year == LAST_YEAR else None),
-                                 unsafe_allow_html=True)
+            cols[i % 3].markdown(card_html(r, fcs.get(r.measure)), unsafe_allow_html=True)
         st.caption("Weight = the measure's share of the summary score: its group's CMS weight, split evenly across "
                    "the hospital's measures in that group and rescaled over the groups that count. "
                    "Better / Same / Worse uses the threshold above. CMS's own 'compared to national' flag is based "
-                   "on confidence intervals, so its counts can differ.")
+                   "on confidence intervals, so its counts can differ. Improved / declined and the forecast "
+                   "outlook follow each measure's direction: a lower death or readmission rate counts as better, "
+                   "a higher patient satisfaction score counts as better. The forecast only counts as improving "
+                   "or worsening when the change is bigger than the measure's backtest error.")
         st.download_button("Download this hospital's measures (CSV)", T.to_csv(index=False).encode(),
                            f"{fid}_{year}_measures.csv", "text/csv")
 
@@ -1041,23 +1090,30 @@ for tab, group in zip(tabs[2:7], GROUPS):
         else:
             T = fu.groupby("measure")[["current", "forecast"]].mean()
             T["change"] = T.forecast - T.current
-            T["direction"] = hb.reindex(T.index).map({True: "↑ better", False: "↓ better"})
-            better = np.where(hb.reindex(T.index), T.change, -T.change)
-            T["outlook"] = np.select([better > perf["model MAE"].reindex(T.index).fillna(np.inf),
-                                      -better > perf["model MAE"].reindex(T.index).fillna(np.inf)],
+            hb_T = hb.reindex(T.index).fillna(group == PE).astype(bool)
+            T["better when"] = hb_T.map({True: "higher", False: "lower"})
+            better = better_change(T.change, hb_T)
+            T["change (+ = better)"] = better
+            noise = perf["model MAE"].reindex(T.index).fillna(np.inf).to_numpy(float)
+            T["outlook"] = np.select([better > noise, -better > noise],
                                      ["improving", "worsening"], "holding steady")
             T["NY median"] = ny.reindex(T.index)
             T["national mean"] = nat.loc[LAST_YEAR].reindex(T.index)
             T = T.join(perf.rename(columns={"model MAE": "test MAE", "no-change MAE": "no-change MAE"}))
             if hosp == "All UR (average)":
                 T.insert(0, "UR hospitals", fu.groupby("measure").size())
-            num = [c for c in T.columns if c not in ("direction", "outlook", "UR hospitals")]
+            num = [c for c in T.columns if c not in ("better when", "outlook", "UR hospitals")]
             st.dataframe(T.style.format("{:.2f}", subset=num, na_rep="–")
                             .map(lambda v: {"improving": "color:#2166ac;font-weight:600",
                                             "worsening": "color:#b2182b;font-weight:600"}.get(v, ""),
-                                 subset=["outlook"]),
+                                 subset=["outlook"])
+                            .map(lambda v: "" if pd.isna(v) else
+                                 ("color:#2166ac" if v > 0 else "color:#b2182b" if v < 0 else ""),
+                                 subset=["change (+ = better)"]),
                          **WIDE)
-            st.caption("Outlook only calls a change 'improving' or 'worsening' when it is bigger than the "
+            st.caption("'change' is the raw forecast minus current. 'change (+ = better)' flips it for "
+                       "lower-is-better measures, so a falling death or readmission rate shows as positive. "
+                       "Outlook only calls a change 'improving' or 'worsening' when it is bigger than the "
                        "measure's backtest error (test MAE). Smaller changes are within the model's noise. "
                        "National level shifts aren't forecast: the model predicts each hospital's gap to "
                        "the national mean.")
@@ -1096,6 +1152,8 @@ with tabs[-1]:
 1. **Measures:** `{Path(measures_path).name}`, one row per hospital × year × measure, one CMS release per year
    ({', '.join(f'{y}: {d}' for y, d in REL.items())}). PSI-04 counts toward Mortality, as CMS does. Hybrid_HWM is included in Mortality for the years CMS's own Mortality group has 8 measures (2026), as in `notebooks/overall_star.ipynb`. This is what makes St. James eligible.
 2. **Standardize:** z-score each measure across hospitals within each year, flipped so higher = better.
+   Patient experience measures and {', '.join(sorted(HIGHER_BETTER))} are higher-is-better; every other
+   measure (death, readmission and infection rates, ED times) is lower-is-better.
 3. **Group score:** the mean z of the group's measures (needs ≥ {min_meas} measures), re-standardized within year.
 4. **Summary score:** weighted average of the groups present: Mortality, Safety, Readmission and
    Patient experience 22% each, Timely & effective care 12%, rescaled when a group is missing.
@@ -1107,7 +1165,8 @@ with tabs[-1]:
 8. **Group forecasts:** next-year group score from this year's score and its 1-year change (linear regression).
    For each measure: the next-year gap to the national mean, from this year's gaps on every measure in the
    group plus log volume (linear regression, missing values filled with the median). This is the same method as the
-   Patient experience notebook.
+   Patient experience notebook. Whether a forecast counts as improving or worsening follows the measure's
+   direction from step 2.
 """)
     c1, c2 = st.columns(2)
     elig = H[H.eligible].groupby(["archive_year", "peer_group"]).size().unstack(fill_value=0)
