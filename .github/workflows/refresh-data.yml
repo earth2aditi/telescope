@@ -27,4 +27,4 @@ jobs:
       - name: Run CMS refresh script
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python refresh_cms.py
+        run: python cms_data_refresh.py
