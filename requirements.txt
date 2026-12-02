@@ -3,3 +3,5 @@ requests
 PyGithub
 pyarrow
 fastparquet
+os
+io
