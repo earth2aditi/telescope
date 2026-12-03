@@ -3,6 +3,8 @@ import requests
 from github import Auth, Github, GithubException
 import pyarrow, fastparquet
 import os, io
+import refresh_processing
+
 
 # Setup github connection:
 token = os.environ.get("GITHUB_TOKEN")
@@ -20,8 +22,8 @@ DATASETS = {
     "Healthcare_Associated_Infections": "77hc-ibv8",
     "Unplanned_Hospital_Visits": "632h-zaca",
     "Patient_Experience": "dgck-syfz", 
-    "General_Hospital_Info": "xubh-q36u", 
 }
+# "General_Hospital_Info": "xubh-q36u",
 
 # Data catalog with links to all downloads
 CATALOG_URL = "https://data.cms.gov/provider-data/api/1/metastore/schemas/dataset/items"
@@ -51,21 +53,22 @@ def load_provider_data(dl_links):
 links = get_dl_links()
 dfs = load_provider_data(links)
 
-# UPLOAD TO GITHUB
+# PROCESS AND UPLOAD DATA
 
-for name, df in dfs.items():
-    buf = io.BytesIO()
-    df.to_parquet(buf, engine="pyarrow", index=False)
-    parquet_bytes = buf.getvalue()
+full_df = refresh_processing.format_and_merge(dfs)
 
-    path = f"raw_data/{name}.parquet"
-    message = f"Upload {path}"
+buf = io.BytesIO()
+full_df.to_parquet(buf, engine="pyarrow", index=False)
+parquet_bytes = buf.getvalue()
 
-    try:
-        existing = repo.get_contents(path, ref=branch)
-        repo.update_file(path, message, parquet_bytes, existing.sha, branch=branch)
-    except GithubException as exc:
-        if exc.status == 404:
-            repo.create_file(path, message, parquet_bytes, branch=branch)
-        else:
-            raise
+path = f"data/refresh_data/cleaned_refresh_{date.today().strftime("%Y_%m_%d")}.parquet"
+message = f"Upload {path}"
+
+try:
+    existing = repo.get_contents(path, ref=branch)
+    repo.update_file(path, message, parquet_bytes, existing.sha, branch=branch)
+except GithubException as exc:
+    if exc.status == 404:
+        repo.create_file(path, message, parquet_bytes, branch=branch)
+    else:
+        raise
