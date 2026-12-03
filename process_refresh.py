@@ -5,7 +5,7 @@ import io, os
 from github import Auth, Github, GithubException
 
 # Download Data
-D = "refresh/raw_data/"
+D = "raw_data/"
 te = pd.read_parquet(D + "Timely_Effective_Care.parquet")
 cad = pd.read_parquet(D + "Complications_Deaths.parquet")
 hai = pd.read_parquet(D + "Healthcare_Associated_Infections.parquet")
@@ -50,7 +50,7 @@ buf = io.BytesIO()
 full_df.to_parquet(buf, engine="pyarrow", index=False)
 parquet_bytes = buf.getvalue()
 
-path = f"refresh/refresh_data/cleaned_refresh_{date.today().strftime("%Y_%m_%d")}.parquet"
+path = f"refresh_data/cleaned_refresh_{date.today().strftime("%Y_%m_%d")}.parquet"
 message = f"Upload {path}"
 
 try:
