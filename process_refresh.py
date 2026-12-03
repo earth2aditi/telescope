@@ -50,7 +50,7 @@ buf = io.BytesIO()
 full_df.to_parquet(buf, engine="pyarrow", index=False)
 parquet_bytes = buf.getvalue()
 
-path = f"data/refresh_data/cleaned_refresh_{date.today().strftime("%Y_%m_%d")}.parquet"
+path = f"refresh/refresh_data/cleaned_refresh_{date.today().strftime("%Y_%m_%d")}.parquet"
 message = f"Upload {path}"
 
 try:
