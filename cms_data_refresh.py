@@ -15,12 +15,12 @@ branch = "main"
 
 # Dictionary mapping all categories to their official CMS Dataset IDs
 DATASETS = {
-    "Timely_Effective_Care": "dgck-syfz",
-    "Complications_Deaths": "yv7e-xc69",
+    "Timely_Effective_Care": "yv7e-xc69", # Actually CAD
+    "Complications_Deaths": "ynj2-r877", # Actually pe
     "Healthcare_Associated_Infections": "77hc-ibv8",
-    "Unplanned_Hospital_Visits": "xubh-q36u",
-    "Patient_Experience": "ynj2-r877",
-    "General_Hospital_Info": "632h-zaca",
+    "Unplanned_Hospital_Visits": "632h-zaca",
+    "Patient_Experience": "dgck-syfz", 
+    "General_Hospital_Info": "xubh-q36u", 
 }
 
 # Data catalog with links to all downloads
@@ -32,18 +32,18 @@ def get_dl_links():
     response = requests.get(CATALOG_URL)
     catalog = response.json()
     dataset_ids = set(DATASETS.values())
-    links = []
+    links = {}
     for item in catalog:
         if item.get("identifier") in dataset_ids:
             dist = item.get("distribution")
-            links.append(dist[0].get("downloadURL"))
+            links[item.get("identifier")] = dist[0].get("downloadURL")
     return links
 
 
 def load_provider_data(dl_links):
     dfs = {}
-    for i, name in enumerate(DATASETS.keys()):
-        dfs[name] = pd.read_csv(dl_links[i], low_memory=False)
+    for name, id in DATASETS.items():
+        dfs[name] = pd.read_csv(dl_links[id], low_memory=False)
 
     return dfs
 
