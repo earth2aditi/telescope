@@ -14,12 +14,12 @@ branch = "main"
 
 # Dictionary mapping all categories to their official CMS Dataset IDs
 DATASETS = {
-    "Timely_Effective_Care": "yv7e-xc69",
-    "Complications_Deaths": "ynj2-r877",
+    "Timely_Effective_Care": "dgck-syfz",
+    "Complications_Deaths": "yv7e-xc69",
     "Healthcare_Associated_Infections": "77hc-ibv8",
-    "Unplanned_Hospital_Visits": "632h-zaca",
-    "Patient_Experience": "dgck-syfz",
-    "General_Hospital_Info": "xubh-q36u",
+    "Unplanned_Hospital_Visits": "xubh-q36u",
+    "Patient_Experience": "ynj2-r877",
+    "General_Hospital_Info": "632h-zaca",
 }
 
 # Data catalog with links to all downloads
