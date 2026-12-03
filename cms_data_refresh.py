@@ -2,6 +2,7 @@ import pandas as pd
 import requests
 from github import Auth, Github, GithubException
 import pyarrow, fastparquet
+import os, io
 
 # Setup github connection:
 token = os.environ.get("GITHUB_TOKEN")
