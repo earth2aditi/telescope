@@ -15,8 +15,8 @@ branch = "main"
 
 # Dictionary mapping all categories to their official CMS Dataset IDs
 DATASETS = {
-    "Timely_Effective_Care": "yv7e-xc69", # Actually CAD
-    "Complications_Deaths": "ynj2-r877", # Actually pe
+    "Timely_Effective_Care": "yv7e-xc69", 
+    "Complications_Deaths": "ynj2-r877", 
     "Healthcare_Associated_Infections": "77hc-ibv8",
     "Unplanned_Hospital_Visits": "632h-zaca",
     "Patient_Experience": "dgck-syfz", 
