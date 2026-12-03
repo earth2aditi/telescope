@@ -4,6 +4,7 @@ from github import Auth, Github, GithubException
 import pyarrow, fastparquet
 import os, io
 import refresh_processing
+from datetime import date
 
 
 # Setup github connection:
