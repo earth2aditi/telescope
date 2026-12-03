@@ -58,7 +58,7 @@ for name, df in dfs.items():
     df.to_parquet(buf, engine="pyarrow", index=False)
     parquet_bytes = buf.getvalue()
 
-    path = f"/data/raw_data/{name}.parquet"
+    path = f"/refresh/raw_data/{name}.parquet"
     message = f"Upload {path}"
 
     try:
