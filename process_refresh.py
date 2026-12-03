@@ -5,7 +5,7 @@ import io, os
 from github import Auth, Github, GithubException
 
 # Download Data
-D = "data/raw_data/"
+D = "refresh/raw_data/"
 te = pd.read_parquet(D + "Timely_Effective_Care.parquet")
 cad = pd.read_parquet(D + "Complications_Deaths.parquet")
 hai = pd.read_parquet(D + "Healthcare_Associated_Infections.parquet")
