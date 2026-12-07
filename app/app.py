@@ -7,10 +7,16 @@ Reruns the capstone pipeline end to end:
      (z-scores -> group scores -> weighted summary score -> k-means stars).
   2. Link each data year to the published star in force and at the next refresh.
   3. Overall tab: multinomial logistic regression (or gradient boosting) for the
-     star at the next refresh, with a time-split backtest and what-if sliders.
+     star at the next refresh, validated with a walk-forward (time-split) backtest,
+     plus what-if sliders.
   4. One tab per group (Mortality, Safety, Readmission, Patient experience,
      Timely & effective care): next-year group score and measure-level forecasts,
-     validated against "no change".
+     validated against a persistence ("no change") baseline. A hospital filter at
+     the top of each group tab controls the whole page.
+
+Page layout: Hospital snapshot | Overall star forecast | 5 group tabs | Methods & data checks.
+The sidebar holds only the model choice; backtest gap, minimum measures and data paths are
+under Settings. Long explanations sit in "How to read this" expanders below each chart.
 
 Folder layout this file expects (paths are resolved from this file, so it works
 no matter which folder you launch it from):
@@ -29,7 +35,7 @@ Run (from the repo root):
 
 If the measure table has no Hybrid_HWM rows, the app adds them from the zips itself, the same
 way notebooks/overall_star.ipynb does, so St. James stays eligible in 2026.
-All paths can also be changed in the sidebar under "Data locations".
+All paths can also be changed in the sidebar under Settings → Data locations.
 """
 import os
 
@@ -135,7 +141,7 @@ FSETS = {
     "5 group scores + current star": GROUP_F + ["cur_star"],
     "5 group scores + 1-yr change + current star": GROUP_F + DELTA_F + ["cur_star"],
 }
-KINDS = {"Logistic regression": "logit", "Gradient-boosted trees": "gbm"}
+KINDS = {"Multinomial logistic regression": "logit", "Gradient-boosted trees": "gbm"}
 
 STAR_COLORS = {1: "#b2182b", 2: "#ef8a62", 3: "#d9d9d9", 4: "#67a9cf", 5: "#2166ac"}
 UR_COLORS = dict(zip(UR.values(), px.colors.qualitative.Safe))
@@ -380,9 +386,9 @@ def reconstruct(measures_path, data_root, min_meas):
     E = H[H.eligible].copy()
     E["star"] = E.groupby(["archive_year", "peer_group"]).summary.transform(assign_stars)
 
+    # latest non-blank name and state per hospital (some rows, e.g. Hybrid_HWM added from the zips, have none)
     names = (ALL.sort_values("archive_year")
-                .drop_duplicates("facility_id", keep="last")
-                .set_index("facility_id")[["facility_name", "state"]])
+                .groupby("facility_id")[["facility_name", "state"]].last())
     return S, G, H, E, names
 
 
@@ -450,8 +456,8 @@ def star_backtest(measures_path, min_meas, data_root, pub_cache, fset, kind, gap
         if len(tr) < 100 or te.empty or tr.next_star.nunique() < 2:
             continue
         model, used = fit_star_model(tr, FSETS[fset], kind)
-        preds = {"No change (current star)": te.cur_star,
-                 "Reconstructed star": te.star,
+        preds = {"No change (persistence baseline)": te.cur_star,
+                 "Reconstructed star (rule-based)": te.star,
                  "Model": model.predict(te[used])}
         for name, p in preds.items():
             res.append({"test year": ty, "method": name, "hospitals": len(te), **star_score(p, te.next_star)})
@@ -706,28 +712,81 @@ CARD_CSS = """
 
 
 # ----------------------------------------------------------------------------------
+# Layout helpers
+# ----------------------------------------------------------------------------------
+CHART_H = 340  # default chart height, so every chart lines up
+
+
+# one fixed color per group, matched to the square on its toggle chip (not red/blue, which mean worse/better)
+GROUP_COLORS = {"Mortality": "#55acee", "Safety": "#f4900c", "Readmission": "#aa8ed6",
+                PE: "#78b159", TE: "#c1694f"}
+GROUP_CHIP = {"Mortality": "🟦", "Safety": "🟧", "Readmission": "🟪", PE: "🟩", TE: "🟫"}
+
+
+def group_toggle(label, key):
+    """One row of on/off chips, one per group, each showing its chart color. Returns the groups switched on."""
+    fmt = lambda g: f"{GROUP_CHIP[g]} {g}"
+    if hasattr(st, "pills"):
+        on = st.pills(label, GROUPS, selection_mode="multi", default=GROUPS, format_func=fmt, key=key)
+    else:  # older Streamlit
+        on = st.multiselect(label, GROUPS, default=GROUPS, format_func=fmt, key=key)
+    return list(on or [])
+
+
+def show_chart(fig, height=CHART_H, toolbar=True, **layout):
+    """Plot with the dashboard's standard margins and height. toolbar=False hides Plotly's hover toolbar."""
+    base = dict(height=height, margin=dict(l=0, r=0, t=10, b=0))
+    base.update(layout)
+    fig.update_layout(**base)
+    st.plotly_chart(fig, config={"displayModeBar": toolbar, "displaylogo": False}, **WIDE)
+
+
+def box():
+    """Bordered box (plain container on Streamlit versions without borders)."""
+    try:
+        return st.container(border=True)
+    except TypeError:
+        return st.container()
+
+
+def how_to_read(text, label="How to read this"):
+    with st.expander(label):
+        st.markdown(text)
+
+
+def mlabel(m, width=None):
+    """'MORT_30_HF · Death rate for heart failure patients' (names that are already words stay as they are)."""
+    n = mname(m)
+    lab = m if not n or n == m else f"{m} · {n}"
+    return lab if width is None or len(lab) <= width else lab[:width - 1] + "…"
+
+
+# ----------------------------------------------------------------------------------
 # Sidebar
 # ----------------------------------------------------------------------------------
-st.sidebar.title("⭐ Star forecast")
-with st.sidebar.expander("Data locations", expanded=False):
-    measures_path = st.text_input("Combined measure table", str(find_measure_table()))
-    data_root = st.text_input("CMS zips folder (published stars)", str(DATA_DIR))
-    pub_cache = st.text_input("Published-star cache", str(find_pub_cache()))
-    st.caption("Defaults point to `data/processed/` and `data/raw/` in the repo. Published stars are "
-               "read from the zips once and saved to the cache file. Delete it to re-read the zips.")
+with st.sidebar:
+    st.title("Star forecast")
+    st.caption(f"Data year {LAST_YEAR}; next Center for Medicaid Services refresh: mid-{FC_YEAR})")
 
-st.sidebar.subheader("Overall star model")
-fset = st.sidebar.selectbox("Inputs", list(FSETS), index=0,
-                            help="The slides use 'Summary score + current star'.")
-kind = KINDS[st.sidebar.radio("Model", list(KINDS), index=0)]
-gap = st.sidebar.radio("Backtest gap (years skipped before test year)", [0, 1], index=0, horizontal=True,
-                       help="Gap 1 checks for leakage from overlapping measure windows.")
-st.sidebar.subheader("Rebuild settings")
-min_meas = st.sidebar.number_input("Measures needed for a group to count", 1, 5, 3)
+    st.markdown("**Star model**")
+    fset = st.selectbox("Features (model inputs)", list(FSETS), index=0,
+                        help="The slides use 'Summary score + current star'.")
+    kind = KINDS[st.radio("Model", list(KINDS), index=0)]
+
+    with st.expander("Settings"):
+        gap = st.radio("Backtest gap / embargo (years skipped before test year)", [0, 1], index=0,
+                       horizontal=True, help="Gap 1 checks for temporal leakage from overlapping measure windows.")
+        min_meas = st.number_input("Measures needed for a group to count", 1, 5, 3)
+        st.markdown("**Data locations**")
+        measures_path = st.text_input("Combined measure table", str(find_measure_table()))
+        data_root = st.text_input("CMS zips folder (published stars)", str(DATA_DIR))
+        pub_cache = st.text_input("Published-star cache", str(find_pub_cache()))
+        st.caption("Defaults point to `data/processed/` and `data/raw/` in the repo. Published stars are "
+                   "read from the zips once and saved to the cache file. Delete it to re-read the zips.")
 
 if not Path(measures_path).exists():
     st.error(f"Can't find `{measures_path}`. Expected it in `data/processed/`. Run "
-             "`notebooks/overall_star.ipynb` to create it, or fix the path under **Data locations** "
+             "`notebooks/overall_star.ipynb` to create it, or fix the path under **Settings → Data locations** "
              "in the sidebar.")
     st.stop()
 
@@ -738,7 +797,7 @@ if _hwm_note.startswith("⚠"):  # only speak up when Hybrid_HWM is missing
 MT = model_table(measures_path, int(min_meas), data_root, pub_cache)
 if MT is None:
     st.sidebar.warning("No published stars found, so the Overall tab is off. "
-                       "Check the CMS zips folder. The group tabs still work.")
+                       "Check the CMS zips folder under Settings. The group tabs still work.")
 
 # ----------------------------------------------------------------------------------
 # Layout
@@ -748,26 +807,28 @@ st.caption(f"Data year {LAST_YEAR} (release {REL[LAST_YEAR]}) → forecast for t
            f"(expected mid-{FC_YEAR}). All U.S. hospitals train the models; the six UR Medicine "
            "hospitals are the cases shown.")
 
-tabs = st.tabs(["Hospital snapshot", "Overall star forecast"] + GROUPS + ["Methods & data checks"])
+tabs = st.tabs(["Hospital snapshot", "Star forecast"] + GROUPS + ["Methods & data checks"])
 
 
 # ---------------------------------- Snapshot -------------------------------------
 with tabs[0]:
     # hospital picker: UR hospitals first, then every other hospital in the data
     others = (NAMES[~NAMES.index.isin(list(UR))]
-              .assign(label=lambda d: d.facility_name.fillna("").str.title() + " (" + d.index + ")")
+              .assign(label=lambda d: d.facility_name.fillna("").str.title() + ", "
+                      + d.state.fillna("") + " (" + d.index + ")")
               .sort_values("label"))
     opts = list(UR) + list(others.index)
     labels = {**{k: f"{v} ({k})" for k, v in UR.items()}, **others.label.to_dict()}
-    c1, c2, c3 = st.columns([3, 1, 2])
-    fid = c1.selectbox("Hospital", opts, format_func=lambda k: labels.get(k, k), key="snap_h",
-                       help="Type to search any hospital by name or CCN.")
     years = sorted(S.archive_year.unique())
-    year = c2.selectbox("Data year", years[::-1], key="snap_y")
-    thr = c3.slider("Better / worse threshold (SD from national mean)", 0.25, 2.0, 1.0, 0.25, key="snap_thr",
-                    help="A measure is 'Better' or 'Worse' than national when the hospital is at least this many "
-                         "standard deviations from the national mean, in the better or worse direction. "
-                         "Everything in between counts as 'Same'.")
+    with box():
+        c1, c2, c3 = st.columns([3, 1, 2])
+        fid = c1.selectbox("Hospital", opts, format_func=lambda k: labels.get(k, k), key="snap_h",
+                           help="Type to search any hospital by name, state or CCN.")
+        year = c2.selectbox("Data year", years[::-1], key="snap_y")
+        thr = c3.slider("Better / worse threshold (SD from national mean)", 0.25, 2.0, 1.0, 0.25, key="snap_thr",
+                        help="A measure is 'Better' or 'Worse' than national when the hospital is at least this "
+                             "many standard deviations from the national mean, in the better or worse direction. "
+                             "Everything in between counts as 'Same'.")
     hname = labels.get(fid, fid).rsplit(" (", 1)[0]
 
     T = snapshot_table(measures_path, data_root, int(min_meas), fid, int(year))
@@ -779,21 +840,23 @@ with tabs[0]:
 
         # 1. key performance indicators
         st.subheader(f"{year} key performance indicators: {hname}")
-        k = st.columns(4)
-        nb, nw = (T.status == "Better").sum(), (T.status == "Worse").sum()
-        ni, nd = (T.trend == "Improved").sum(), (T.trend == "Declined").sum()
-        k[0].metric("Better than national", f"{nb} of {N}", f"{nb / N:.1%} of measures", delta_color="off")
-        k[1].metric("Worse than national", f"{nw} of {N}", f"{nw / N:.1%} of measures", delta_color="off")
-        if year == min(years):
-            k[2].metric("Improved since previous year", "–", "no earlier year in the data", delta_color="off")
-            k[3].metric("Declined since previous year", "–", "no earlier year in the data", delta_color="off")
-        else:
-            k[2].metric(f"Improved since {year - 1}", f"{ni}", f"{(T.trend == 'Unchanged').sum()} unchanged",
-                        delta_color="off")
-            k[3].metric(f"Declined since {year - 1}", f"{nd}", f"{(T.trend == 'New').sum()} new this year",
-                        delta_color="off")
+        with box():
+            k = st.columns(4)
+            nb, nw = (T.status == "Better").sum(), (T.status == "Worse").sum()
+            ni, nd = (T.trend == "Improved").sum(), (T.trend == "Declined").sum()
+            k[0].metric("Better than national", f"{nb} of {N}", f"{nb / N:.1%} of measures", delta_color="off")
+            k[1].metric("Worse than national", f"{nw} of {N}", f"{nw / N:.1%} of measures", delta_color="off")
+            if year == min(years):
+                k[2].metric("Improved since previous year", "–", "no earlier year in the data", delta_color="off")
+                k[3].metric("Declined since previous year", "–", "no earlier year in the data", delta_color="off")
+            else:
+                k[2].metric(f"Improved since {year - 1}", f"{ni}", f"{(T.trend == 'Unchanged').sum()} unchanged",
+                            delta_color="off")
+                k[3].metric(f"Declined since {year - 1}", f"{nd}", f"{(T.trend == 'New').sum()} new this year",
+                            delta_color="off")
 
         # 2. measure group performance
+        st.divider()
         st.subheader(f"{year} measure group performance")
         Gy = G[G.archive_year.eq(year)].merge(NAMES[["state"]], left_on="facility_id", right_index=True, how="left")
         gp = pd.DataFrame({
@@ -805,55 +868,78 @@ with tabs[0]:
                      color_discrete_sequence=["#2166ac", "#bdbdbd"],
                      labels={"score": "group score (SD vs national, + = better)", "group": ""})
         fig.add_hline(y=0, line_dash="dash", line_color="grey", annotation_text="national mean")
-        fig.update_layout(height=340, margin=dict(l=0, r=0, t=10, b=0), legend_title_text="")
-        st.plotly_chart(fig, **WIDE)
+        show_chart(fig, legend_title_text="")
         missing = [g for g in GROUPS if pd.isna(gp.loc[g, hname])]
-        st.caption("Group scores are standardized within the year, so the national mean is always 0."
-                   + (f" No group score (fewer than {min_meas} measures): {', '.join(missing)}." if missing else ""))
+        if missing:
+            st.caption(f"No group score (fewer than {min_meas} measures): {', '.join(missing)}.")
+        how_to_read("Group scores are z-scores standardized within the year, so the national mean is always 0. "
+                    "Bars above 0 are better than the national average, bars below are worse.")
 
+        st.divider()
+        # one row of group toggles that controls both panels below
+        with box():
+            ug = group_toggle("Measure groups (click to switch each on or off; controls both panels below)",
+                              key="snap_ug")
         left, right = st.columns(2)
         # 3. underperforming measures ranking
         with left:
             st.subheader(f"{year} underperforming measures")
             top_n = st.slider("Show", 5, 25, 10, key="snap_n")
-            U = T[T.z < 0].nsmallest(top_n, "z").sort_values("z", ascending=False)
-            if U.empty:
-                st.success("Every measure is at or above the national mean.")
+            U = T[(T.z < 0) & T.group.isin(ug)].nsmallest(top_n, "z")
+            # short code on the axis, full name on hover and in the table on the right
+            U = U.sort_values("z", ascending=False).assign(name=lambda d: d.measure.map(lambda m: mname(m) or m))
+            if not ug:
+                st.info("Switch on at least one group.")
+            elif U.empty:
+                st.success("Every measure in the selected groups is at or above the national mean.")
             else:
                 fig = px.bar(U, x="z", y="measure", color="group", orientation="h",
-                             hover_data={"score": ":.2f", "national": ":.2f"},
-                             labels={"z": "SD below national mean", "measure": ""},
+                             color_discrete_map=GROUP_COLORS,
+                             hover_name="name",
+                             hover_data={"score": ":.2f", "national": ":.2f", "z": ":+.2f",
+                                         "measure": False, "group": False},
+                             labels={"z": "SD below national mean (+ = better)", "measure": ""},
                              category_orders={"group": GROUPS})
-                fig.update_layout(height=80 + 28 * len(U), margin=dict(l=0, r=0, t=10, b=0),
-                                  yaxis=dict(categoryorder="array", categoryarray=list(U.measure)),
-                                  legend=dict(orientation="h", y=-0.15, title=""))
-                st.plotly_chart(fig, **WIDE)
-                st.caption("Ranked by how far below the national mean the hospital is (in SD, flipped so "
-                           "lower = worse for every measure).")
+                show_chart(fig, height=80 + 30 * len(U), toolbar=False, bargap=0.25, showlegend=False,
+                           margin=dict(l=0, r=10, t=10, b=0),
+                           yaxis=dict(categoryorder="array", categoryarray=list(U.measure)))
+                how_to_read("Ranked by how far below the national mean the hospital is, in standard deviations, "
+                            "flipped so lower = worse for every measure. Bar colors match the group toggles above. "
+                            "Hover a bar for the measure's full name; the table on the right lists them too.")
 
         # 4. distribution vs national with domain drilldown
         with right:
             st.subheader(f"{year} performance vs national benchmarks")
-            dom = st.radio("Domain", ["All"] + GROUPS, horizontal=True, key="snap_dom")
-            D = T if dom == "All" else T[T.group.eq(dom)]
+            D = T[T.group.isin(ug)]
             cnt = D.status.value_counts().reindex(["Worse", "Same", "Better"], fill_value=0)
             dd = pd.DataFrame({"status": [f"{s} than national ({n})" if s != "Same" else f"Same as national ({n})"
                                           for s, n in cnt.items()], "n": cnt.values, "key": cnt.index})
             fig = px.bar(dd, x="n", y="status", color="key", orientation="h",
                          color_discrete_map=STATUS_COLORS, labels={"n": "measures", "status": ""})
-            fig.update_layout(height=240, showlegend=False, margin=dict(l=0, r=0, t=10, b=0))
-            st.plotly_chart(fig, **WIDE)
+            show_chart(fig, height=200, toolbar=False, showlegend=False, bargap=0.35)
             if len(D):
-                st.dataframe(D.sort_values("z")[["measure", "group", "status", "score", "national", "z"]]
-                               .style.format({"score": "{:.2f}", "national": "{:.2f}", "z": "{:+.2f}"}),
-                             hide_index=True, height=240, **WIDE)
+                DT = D.sort_values("z").assign(measure=lambda d: d.measure.map(mlabel),
+                                                group=lambda d: d.group.map(lambda g: f"{GROUP_CHIP[g]} {g}"))
+                st.dataframe(DT[["measure", "status", "z", "score", "national", "group"]],
+                             hide_index=True, height=300, **WIDE,
+                             column_config={
+                                 "measure": st.column_config.TextColumn("Measure", width="medium"),
+                                 "status": st.column_config.TextColumn("Status", width="small"),
+                                 "z": st.column_config.NumberColumn("z", format="%+.2f", width="small",
+                                                                   help="SD from the national mean, + = better"),
+                                 "score": st.column_config.NumberColumn("Score", format="%.2f", width="small"),
+                                 "national": st.column_config.NumberColumn("National", format="%.2f", width="small"),
+                                 "group": st.column_config.TextColumn("Group", width="medium")})
 
         # 5. individual metric cards
+        st.divider()
         st.subheader(f"{year} individual metric analysis")
-        f1, f2, f3 = st.columns([2, 2, 1])
-        cg = f1.multiselect("Domains", GROUPS, default=GROUPS, key="snap_cg")
-        cs = f2.multiselect("Status", ["Worse", "Same", "Better"], default=["Worse", "Same", "Better"], key="snap_cs")
-        sort = f3.selectbox("Sort by", ["Worst first", "Best first", "Weight", "Domain"], key="snap_sort")
+        with box():
+            f1, f2, f3 = st.columns([2, 2, 1])
+            cg = f1.multiselect("Domains", GROUPS, default=GROUPS, key="snap_cg")
+            cs = f2.multiselect("Status", ["Worse", "Same", "Better"], default=["Worse", "Same", "Better"],
+                                key="snap_cs")
+            sort = f3.selectbox("Sort by", ["Worst first", "Best first", "Weight", "Domain"], key="snap_sort")
         C = T[T.group.isin(cg) & T.status.isin(cs)]
         C = {"Worst first": C.sort_values("z"), "Best first": C.sort_values("z", ascending=False),
              "Weight": C.sort_values("weight", ascending=False),
@@ -882,13 +968,15 @@ with tabs[0]:
         cols = st.columns(3)
         for i, r in enumerate(C.itertuples()):
             cols[i % 3].markdown(card_html(r, fcs.get(r.measure)), unsafe_allow_html=True)
-        st.caption("Weight = the measure's share of the summary score: its group's CMS weight, split evenly across "
-                   "the hospital's measures in that group and rescaled over the groups that count. "
-                   "Better / Same / Worse uses the threshold above. CMS's own 'compared to national' flag is based "
-                   "on confidence intervals, so its counts can differ. Improved / declined and the forecast "
-                   "outlook follow each measure's direction: a lower death or readmission rate counts as better, "
-                   "a higher patient satisfaction score counts as better. The forecast only counts as improving "
-                   "or worsening when the change is bigger than the measure's backtest error.")
+        how_to_read("- **Weight** is the measure's share of the summary score: its group's CMS weight, split evenly "
+                    "across the hospital's measures in that group and rescaled over the groups that count.\n"
+                    "- **Better / Same / Worse** uses the threshold at the top of this page. CMS's own 'compared "
+                    "to national' flag is based on confidence intervals, so its counts can differ.\n"
+                    "- **Improved / declined** and the **forecast outlook** follow each measure's direction: a "
+                    "lower death or readmission rate counts as better, a higher patient satisfaction score counts "
+                    "as better.\n"
+                    "- The forecast only counts as improving or worsening when the change is bigger than the "
+                    "measure's backtest error (MAE).")
         st.download_button("Download this hospital's measures (CSV)", T.to_csv(index=False).encode(),
                            f"{fid}_{year}_measures.csv", "text/csv")
 
@@ -896,7 +984,8 @@ with tabs[0]:
 # ---------------------------------- Overall --------------------------------------
 with tabs[1]:
     if MT is None:
-        st.info("Published stars are needed for this tab. Set the CMS zips folder in the sidebar.")
+        st.info("Published stars are needed for this tab. Set the CMS zips folder under "
+                "**Settings → Data locations** in the sidebar.")
     else:
         X, VAL, missing_rel = MT
         if missing_rel:
@@ -912,15 +1001,29 @@ with tabs[1]:
         FU = FU.set_index("hospital").reindex([h for h in UR.values() if h in set(FU.hospital)])
         not_fc = [h for h in UR.values() if h not in FU.index]
 
-        st.subheader(f"Forecast star at the next refresh (mid-{FC_YEAR})")
-        cols = st.columns(max(len(FU), 1))
-        for c, (h, r) in zip(cols, FU.iterrows()):
-            top2 = sorted(((r[f"p{int(k)}"], int(k)) for k in classes), reverse=True)[:2]
-            c.metric(h, f"{int(r.pred_star)} ★", delta=f"{int(r.pred_star - r.cur_star):+d} vs now "
-                     f"({int(r.cur_star)} ★)" if r.pred_star != r.cur_star else f"same as now ({int(r.cur_star)} ★)",
-                     delta_color="normal" if r.pred_star != r.cur_star else "off")
-            c.caption(f"{top2[0][0]:.0%} {top2[0][1]}★ · {top2[1][0]:.0%} {top2[1][1]}★  \n"
-                      f"expected {r.exp_star:.2f}")
+        # 1. headline: gain / keep / lose
+        st.subheader(f"Forecast star at the next refresh: {FC_YEAR}")
+        move = np.sign(FU.pred_star - FU.cur_star)
+        with box():
+            k = st.columns(3)
+            for c, (lab, v) in zip(k, [("Forecast to gain a star", 1), ("Forecast to keep their star", 0),
+                                       ("Forecast to lose a star", -1)]):
+                who = list(FU.index[move.eq(v)])
+                c.metric(lab, f"{len(who)} of {len(FU)}")
+                c.caption(", ".join(who) if who else "none")
+
+        # 2. one card per hospital, three per row
+        for i in range(0, len(FU), 3):
+            cols = st.columns(3)
+            for c, (h, r) in zip(cols, FU.iloc[i:i + 3].iterrows()):
+                top2 = sorted(((r[f"p{int(k)}"], int(k)) for k in classes), reverse=True)[:2]
+                with c, box():
+                    st.metric(h, f"{int(r.pred_star)} ★",
+                              delta=f"{int(r.pred_star - r.cur_star):+d} vs now ({int(r.cur_star)} ★)"
+                              if r.pred_star != r.cur_star else f"same as now ({int(r.cur_star)} ★)",
+                              delta_color="normal" if r.pred_star != r.cur_star else "off")
+                    st.caption(f"{top2[0][0]:.0%} {top2[0][1]}★ · {top2[1][0]:.0%} {top2[1][1]}★ · "
+                               f"expected {r.exp_star:.2f}")
         if not_fc:
             st.caption(f"Not forecast (not eligible in the {LAST_YEAR} rebuild or no current star): "
                        + ", ".join(not_fc))
@@ -931,63 +1034,100 @@ with tabs[1]:
                      color_discrete_map={str(k): v for k, v in STAR_COLORS.items()},
                      category_orders={"star": [str(k) for k in range(1, 6)],
                                       "hospital": list(FU.index)},
-                     labels={"p": "probability", "color": "star"}, text=long.p.map(lambda v: f"{v:.0%}" if v >= .08 else ""))
-        fig.update_layout(barmode="stack", height=60 + 55 * len(FU), xaxis_tickformat=".0%",
-                          legend_title_text="star", margin=dict(l=0, r=0, t=10, b=0))
-        st.plotly_chart(fig, **WIDE)
-        st.caption("Several hospitals split their probability between two adjacent stars. "
-                   "Report those as close calls, not a single star.")
+                     labels={"p": "probability", "color": "star"},
+                     text=long.p.map(lambda v: f"{v:.0%}" if v >= .08 else ""))
+        show_chart(fig, height=60 + 55 * len(FU), barmode="stack", xaxis_tickformat=".0%",
+                   legend_title_text="star")
+        how_to_read("Each bar splits a hospital's forecast across the five stars (predicted class probabilities). "
+                    "Several hospitals split their probability between two adjacent stars. Report those as close "
+                    "calls, not a single star.")
 
-        # backtest
-        st.subheader("How accurate is it? Time-split backtest")
+        # 3. backtest
+        st.divider()
+        st.subheader("Accuracy: Time-split backtest (walk-forward validation)")
+        how_to_read(f"""
+A backtest replays the past to see how well the forecast would have worked. **Time-split** means the model never
+sees the future: for each test year, it is trained only on data years before it, then asked to predict that
+year's outcome, and the prediction is checked against the star CMS actually published. This is
+**walk-forward validation** (expanding-window time-series cross-validation): the training window grows by one year
+each round. Unlike a random train/test split, it can't leak future information into training.
+
+The task is framed as **classification**: the target is the published star (1–5) at the next CMS refresh.
+
+| Test year | Trained on data years | Predicts | Checked against |
+|---|---|---|---|
+""" + "\n".join(f"| {ty} | 2020–{ty - 1 - gap} | star at the next refresh after the {ty} release | "
+                f"published star at that refresh |" for ty in STAR_TEST_YEARS) + f"""
+
+**Three methods are compared** on the same hospitals each year:
+- **Model**: the forecast model chosen in the sidebar ({[k for k, v in KINDS.items() if v == kind][0].lower()}; features: {fset.lower()}).
+- **No change (persistence baseline)**: a naive forecast that assumes every hospital keeps the star it has now.
+  This is the baseline to beat, since most hospitals don't move between refreshes.
+- **Reconstructed star (rule-based)**: our replication of CMS's own calculation from the measure data
+  (z-scores → weighted summary score → k-means clustering), with no learned model on top.
+
+**How to read the scores (evaluation metrics):**
+- **Exact % (accuracy)**: share of hospitals whose predicted star matched the published star exactly.
+- **Within 1 % (±1 accuracy)**: share that were off by at most one star. Common for ordinal targets like ratings.
+- **MAE (mean absolute error, in stars)**: average number of stars the prediction was off by (lower is better).
+
+**Backtest gap / embargo** (sidebar → Settings): consecutive CMS releases share some of the same discharge data, so
+a model trained on the year right before the test year could benefit from **temporal leakage** and look better
+than it really is. Setting the gap to 1 leaves that year out of training. If accuracy barely drops, the overlap
+isn't inflating the results.
+""", label="ℹ️ What is a time-split backtest?")
         BT = star_backtest(measures_path, int(min_meas), data_root, pub_cache, fset, kind, gap)
         if BT.empty:
             st.info("Not enough labeled years to backtest with these settings.")
         else:
             c1, c2 = st.columns([3, 2])
             fig = px.line(BT, x="test year", y="exact_%", color="method", markers=True,
-                          labels={"exact_%": "exact match (%)"})
-            fig.update_layout(height=320, margin=dict(l=0, r=0, t=10, b=0), xaxis_dtick=1)
-            c1.plotly_chart(fig, **WIDE)
+                          labels={"exact_%": "accuracy, exact match (%)"})
+            with c1:
+                show_chart(fig, height=320, xaxis_dtick=1, legend_title_text="")
             summ = (BT.groupby("method")[["exact_%", "within1_%", "mae"]].mean().round(2)
-                      .rename(columns={"exact_%": "exact %", "within1_%": "within 1 %", "mae": "MAE (stars)"})
-                      .sort_values("exact %", ascending=False))
+                      .rename(columns={"exact_%": "Exact % (accuracy)", "within1_%": "Within 1 % (±1 accuracy)",
+                                       "mae": "MAE (stars)"})
+                      .sort_values("Exact % (accuracy)", ascending=False))
             c2.dataframe(summ, **WIDE)
             c2.caption(f"Mean over test years {', '.join(map(str, sorted(BT['test year'].unique())))}. "
-                       "Each year is predicted by a model trained only on earlier years"
+                       "Walk-forward: each year is predicted by a model trained only on earlier years"
                        + (f", skipping {gap} year." if gap else "."))
 
-        # what-if
-        st.subheader("What-if: which group would move the star?")
+        # 4. what-if
+        st.divider()
+        st.subheader("Targeting domains to improve star scores")
         if FU.empty:
             st.info("No UR hospital is forecast with these settings.")
         else:
-            h = st.selectbox("Hospital", list(FU.index), key="wi_h")
-            base_row = F[F.facility_id.eq(FU.loc[h, "facility_id"])]
-            avail = [g for g in GROUPS if pd.notna(base_row[f"g_{GSHORT[g]}"].iloc[0])]
-            st.caption("Move a group's score (in national SDs; +0.5 SD is roughly +20 percentile points). "
-                       "The summary score is recomputed with CMS's weights.")
-            sc = st.columns(len(avail))
-            shifts = {GSHORT[g]: c.slider(g, -1.0, 1.0, 0.0, 0.1, key=f"wi_{g}") for c, g in zip(sc, avail)}
+            cl, cr = st.columns([2, 3])
+            with cl, box():
+                h = st.selectbox("Hospital", list(FU.index), key="wi_h")
+                base_row = F[F.facility_id.eq(FU.loc[h, "facility_id"])]
+                avail = [g for g in GROUPS if pd.notna(base_row[f"g_{GSHORT[g]}"].iloc[0])]
+                st.caption("Move a group's score in national SDs (+0.5 SD ≈ +20 percentile points).")
+                shifts = {GSHORT[g]: st.slider(g, -1.0, 1.0, 0.0, 0.1, key=f"wi_{g}") for g in avail}
 
             base_p = predict_probs(model, used, classes, shift_groups(base_row, {})).iloc[0]
             new_p = predict_probs(model, used, classes, shift_groups(base_row, shifts)).iloc[0]
             cmp = pd.DataFrame({"now": base_p, "what-if": new_p}).rename_axis("star").reset_index()
-            cl, cr = st.columns([3, 2])
-            fig = px.bar(cmp.melt(id_vars="star", var_name="scenario", value_name="p"),
-                         x="star", y="p", color="scenario", barmode="group",
-                         labels={"p": "probability"}, color_discrete_sequence=["#bdbdbd", "#2166ac"])
-            fig.update_layout(height=280, yaxis_tickformat=".0%", margin=dict(l=0, r=0, t=10, b=0))
-            cl.plotly_chart(fig, **WIDE)
-            e0 = float((base_p * base_p.index).sum()); e1 = float((new_p * new_p.index).sum())
-            cr.metric("Expected star", f"{e1:.2f}", f"{e1 - e0:+.2f}")
-            cr.metric("Most likely star", f"{int(new_p.idxmax())} ★",
-                      f"{int(new_p.idxmax() - base_p.idxmax()):+d}" if new_p.idxmax() != base_p.idxmax() else None)
-            if "summary" in used:
-                cr.caption(f"Summary score {base_row.summary.iloc[0]:+.2f} → "
-                           f"{shift_groups(base_row, shifts).summary.iloc[0]:+.2f}")
+            with cr:
+                e0 = float((base_p * base_p.index).sum())
+                e1 = float((new_p * new_p.index).sum())
+                m1, m2 = st.columns(2)
+                m1.metric("Expected star", f"{e1:.2f}", f"{e1 - e0:+.2f}")
+                m2.metric("Most likely star", f"{int(new_p.idxmax())} ★",
+                          f"{int(new_p.idxmax() - base_p.idxmax()):+d}" if new_p.idxmax() != base_p.idxmax() else None)
+                fig = px.bar(cmp.melt(id_vars="star", var_name="scenario", value_name="p"),
+                             x="star", y="p", color="scenario", barmode="group",
+                             labels={"p": "probability"}, color_discrete_sequence=["#bdbdbd", "#2166ac"])
+                show_chart(fig, height=280, yaxis_tickformat=".0%", legend_title_text="")
+                if "summary" in used:
+                    st.caption(f"Summary score {base_row.summary.iloc[0]:+.2f} → "
+                               f"{shift_groups(base_row, shifts).summary.iloc[0]:+.2f} "
+                               "(recomputed with CMS's group weights)")
 
-            # lever table for every UR hospital
+            # lever heat map for every UR hospital
             lev = {}
             for hh, r in FU.iterrows():
                 row = F[F.facility_id.eq(r.facility_id)]
@@ -1009,7 +1149,8 @@ with tabs[1]:
                             .background_gradient(cmap="Blues", subset=GROUPS, vmin=0),
                          **WIDE)
 
-        # current standing and safety flag
+        # 5. current standing and safety flag
+        st.divider()
         st.subheader(f"Where each UR hospital stands in {LAST_YEAR}")
         stand = FU[GROUP_F].rename(columns={f"g_{v}": k for k, v in GSHORT.items()})
         stand.insert(0, "summary", FU.summary)
@@ -1018,54 +1159,84 @@ with tabs[1]:
         safe_all = G[G.group.eq("Safety") & G.archive_year.eq(LAST_YEAR)]
         if len(safe_all):
             q25 = safe_all.gscore.quantile(0.25)
-            stand["Safety bottom 25%?"] = FU.g_safe.lt(q25).map({True: "⚠ yes", False: "no"}).where(FU.g_safe.notna(), "n/a")
+            stand["Safety bottom 25%?"] = (FU.g_safe.lt(q25).map({True: "⚠ yes", False: "no"})
+                                           .where(FU.g_safe.notna(), "n/a"))
         st.dataframe(stand.style.format("{:+.2f}", subset=["summary"] + GROUPS, na_rep="–")
                         .background_gradient(cmap="RdBu", subset=GROUPS, vmin=-2, vmax=2),
                      **WIDE)
-        st.caption("Group scores are z-scores within the year (0 = national average, + = better). "
-                   "The Safety flag marks hospitals in the bottom quarter nationally, which the proposed "
-                   f"{FC_YEAR} Safety penalty would cost one star. The penalty itself isn't applied.")
+        how_to_read("Group scores are z-scores within the year (0 = national average, + = better). "
+                    "The Safety flag marks hospitals in the bottom quarter nationally, which the proposed "
+                    f"{FC_YEAR} Safety penalty would cost one star. The penalty itself isn't applied.")
 
-        with st.expander("All forecast hospitals (download)"):
+        with st.expander("All forecast hospitals (search and download)"):
             out = F.merge(NAMES, left_on="facility_id", right_index=True, how="left")
-            show = ["facility_id", "facility_name", "state", "cur_star", "star", "pred_star", "exp_star"] + \
+            out["facility_name"] = out.facility_name.str.title()
+            show = ["facility_name", "state", "facility_id", "cur_star", "star", "pred_star", "exp_star"] + \
                    [f"p{int(k)}" for k in classes]
-            st.dataframe(out[show], **WIDE, hide_index=True)
-            st.download_button("Download CSV", out[show].to_csv(index=False).encode(),
+            out = out[show].rename(columns={
+                "facility_name": "Facility name", "state": "State", "facility_id": "Facility ID",
+                "cur_star": "published ★ now", "star": "reconstructed ★", "pred_star": "forecast ★",
+                "exp_star": "expected ★", **{f"p{int(k)}": f"P({int(k)}★)" for k in classes}})
+            f1, f2 = st.columns([1, 2])
+            states = f1.multiselect("State", sorted(out.State.dropna().unique()), key="all_state")
+            q = f2.text_input("Search by facility name or ID", key="all_q")
+            if states:
+                out = out[out.State.isin(states)]
+            if q:
+                out = out[out["Facility name"].str.contains(q, case=False, na=False, regex=False)
+                          | out["Facility ID"].str.contains(q, regex=False)]
+            st.dataframe(out.style.format({"expected ★": "{:.2f}", "published ★ now": "{:.0f}",
+                                           "reconstructed ★": "{:.0f}", "forecast ★": "{:.0f}",
+                                           **{f"P({int(k)}★)": "{:.0%}" for k in classes}}, na_rep="–"),
+                         **WIDE, hide_index=True)
+            st.caption(f"{len(out):,} hospital{'' if len(out) == 1 else 's'} shown.")
+            st.download_button("Download CSV", out.to_csv(index=False).encode(),
                                f"star_forecast_{FC_YEAR}.csv", "text/csv")
 
 
 # ---------------------------------- Groups ---------------------------------------
+ALL_UR = "All UR hospitals"
 for tab, group in zip(tabs[2:7], GROUPS):
     with tab:
-        st.caption(f"Weight in the summary score: {WEIGHTS[group]:.0%}")
+        # page-level filter: controls every chart and table on this page
+        with box():
+            fc1, fc2 = st.columns([4, 1])
+            hosp = fc1.radio("Hospital", [ALL_UR] + list(UR.values()),
+                             horizontal=True, key=f"h_{group}")
+            fc2.metric("Weight in summary score", f"{WEIGHTS[group]:.0%}")
+        sel = list(UR) if hosp == ALL_UR else [k for k, v in UR.items() if v == hosp]
+        who = "UR hospitals" if hosp == ALL_UR else hosp
         hist, gval, gfc = group_score_forecast(measures_path, data_root, int(min_meas), group)
 
         # 1. group score trend + forecast
-        st.subheader(f"{group} group score: UR hospitals vs national")
-        hu = hist[hist.facility_id.isin(UR)].assign(hospital=lambda d: d.facility_id.map(UR))
+        st.subheader(f"{group} group score: {who} vs national")
+        hu = hist[hist.facility_id.isin(sel)].assign(hospital=lambda d: d.facility_id.map(UR))
         if hu.empty:
-            st.info(f"No UR hospital has a {group} group score (needs {min_meas}+ measures).")
+            st.info(f"{'No UR hospital has' if hosp == ALL_UR else hosp + ' has no'} {group} group score "
+                    f"(needs {min_meas}+ measures).")
         else:
             fig = px.line(hu, x="archive_year", y="gscore", color="hospital", markers=True,
                           color_discrete_map=UR_COLORS,
                           labels={"gscore": "group score (z, + = better)", "archive_year": "data year"})
-            fu = gfc[gfc.facility_id.isin(UR)].assign(hospital=lambda d: d.facility_id.map(UR))
+            fu = gfc[gfc.facility_id.isin(sel)].assign(hospital=lambda d: d.facility_id.map(UR))
             for _, r in fu.iterrows():
                 fig.add_trace(go.Scatter(x=[LAST_YEAR, FC_YEAR], y=[r.current, r.forecast], mode="lines+markers",
                                          line=dict(dash="dot", color=UR_COLORS[r.hospital]),
-                                         marker=dict(symbol="circle-open", size=9),
-                                         showlegend=False, hovertemplate=f"{r.hospital} {FC_YEAR} forecast: %{{y:.2f}}<extra></extra>"))
+                                         marker=dict(symbol="circle-open", size=9), showlegend=False,
+                                         hovertemplate=f"{r.hospital} {FC_YEAR} forecast: %{{y:.2f}}<extra></extra>"))
             fig.add_hline(y=0, line_dash="dash", line_color="grey", annotation_text="national average")
-            fig.update_layout(height=360, margin=dict(l=0, r=0, t=10, b=0), xaxis_dtick=1)
-            st.plotly_chart(fig, **WIDE)
+            show_chart(fig, height=360, xaxis_dtick=1, legend_title_text="")
             if not gval.empty:
                 a, b = gval["model MAE"].mean(), gval["no-change MAE"].mean()
-                st.caption(f"Dotted = {FC_YEAR} forecast. Backtest error over target years "
-                           f"{', '.join(map(str, gval['target year']))}: model {a:.2f} SD vs "
-                           f"no change {b:.2f} SD.")
+                st.caption(f"Dotted = {FC_YEAR} forecast. Backtest MAE: model {a:.2f} SD vs "
+                           f"no change (persistence baseline) {b:.2f} SD.")
             else:
                 st.caption(f"Dotted = {FC_YEAR} forecast. Too few year-to-year pairs to backtest this group.")
+            how_to_read("The group score is a z-score within each year: 0 = national average, + = better. "
+                        "The dotted segment is next year's forecast, from this year's score and its 1-year change "
+                        "(linear regression). Backtest MAE (mean absolute error) is averaged over target years "
+                        + (", ".join(map(str, gval["target year"])) if not gval.empty else "–")
+                        + ", each predicted by a model trained only on earlier years (walk-forward validation).")
 
         # 2. measure-level forecasts
         MF = measure_forecast(measures_path, data_root, int(min_meas), group)
@@ -1075,16 +1246,15 @@ for tab, group in zip(tabs[2:7], GROUPS):
         fc, val, nat, hb = MF["fc"], MF["val"], MF["nat"], MF["higher_better"]
         meas = sorted(fc.measure.unique())
 
-        st.subheader(f"Measure forecasts, {LAST_YEAR} → {FC_YEAR}")
+        st.divider()
+        st.subheader(f"Measure forecasts, {LAST_YEAR} → {FC_YEAR}: "
+                     + ("UR hospitals (average)" if hosp == ALL_UR else hosp))
         perf = val.groupby("measure")[["model MAE", "no-change MAE"]].mean() if not val.empty else \
             pd.DataFrame(columns=["model MAE", "no-change MAE"])
         ny = (fc.merge(NAMES[["state"]], left_on="facility_id", right_index=True)
                 .query("state == 'NY'").groupby("measure").current.median())
 
-        hosp = st.radio("Hospital", ["All UR (average)"] + list(UR.values()), horizontal=True, key=f"h_{group}")
-        fu = fc[fc.facility_id.isin(UR)].assign(hospital=lambda d: d.facility_id.map(UR))
-        if hosp != "All UR (average)":
-            fu = fu[fu.hospital.eq(hosp)]
+        fu = fc[fc.facility_id.isin(sel)].assign(hospital=lambda d: d.facility_id.map(UR))
         if fu.empty:
             st.info(f"{hosp} has no {group} measures to forecast.")
         else:
@@ -1099,9 +1269,14 @@ for tab, group in zip(tabs[2:7], GROUPS):
                                      ["improving", "worsening"], "holding steady")
             T["NY median"] = ny.reindex(T.index)
             T["national mean"] = nat.loc[LAST_YEAR].reindex(T.index)
-            T = T.join(perf.rename(columns={"model MAE": "test MAE", "no-change MAE": "no-change MAE"}))
-            if hosp == "All UR (average)":
-                T.insert(0, "UR hospitals", fu.groupby("measure").size())
+            T = T.join(perf.rename(columns={"model MAE": "test MAE"}))
+            order = ["current", "forecast", "change (+ = better)", "outlook", "better when", "change",
+                     "NY median", "national mean", "test MAE", "no-change MAE"]
+            if hosp == ALL_UR:
+                T["UR hospitals"] = fu.groupby("measure").size()
+                order = ["UR hospitals"] + order
+            T = T[order]
+            T.index = [mlabel(m, 60) for m in T.index]
             num = [c for c in T.columns if c not in ("better when", "outlook", "UR hospitals")]
             st.dataframe(T.style.format("{:.2f}", subset=num, na_rep="–")
                             .map(lambda v: {"improving": "color:#2166ac;font-weight:600",
@@ -1111,44 +1286,50 @@ for tab, group in zip(tabs[2:7], GROUPS):
                                  ("color:#2166ac" if v > 0 else "color:#b2182b" if v < 0 else ""),
                                  subset=["change (+ = better)"]),
                          **WIDE)
-            st.caption("'change' is the raw forecast minus current. 'change (+ = better)' flips it for "
-                       "lower-is-better measures, so a falling death or readmission rate shows as positive. "
-                       "Outlook only calls a change 'improving' or 'worsening' when it is bigger than the "
-                       "measure's backtest error (test MAE). Smaller changes are within the model's noise. "
-                       "National level shifts aren't forecast: the model predicts each hospital's gap to "
-                       "the national mean.")
+            how_to_read("- **change (+ = better)** flips the raw change for lower-is-better measures, so a falling "
+                        "death or readmission rate shows as positive. **change** is the raw forecast minus current.\n"
+                        "- **Outlook** only calls a change improving or worsening when it is bigger than the "
+                        "measure's backtest error (**test MAE**, mean absolute error). Smaller changes are within "
+                        "the model's noise.\n"
+                        "- **no-change MAE** is the persistence baseline's error, for comparison.\n"
+                        "- National level shifts aren't forecast: the model predicts each hospital's gap to the "
+                        "national mean.")
 
         # 3. measure history chart
-        m = st.selectbox("Measure", meas, key=f"m_{group}")
+        st.divider()
+        st.subheader(f"Measure history: {who} vs national")
+        m = st.selectbox("Measure", meas, format_func=mlabel, key=f"m_{group}")
         hm = MF["hist"]
-        hm = hm[hm.measure.eq(m) & hm.facility_id.isin(UR)].assign(hospital=lambda d: d.facility_id.map(UR))
+        hm = hm[hm.measure.eq(m) & hm.facility_id.isin(sel)].assign(hospital=lambda d: d.facility_id.map(UR))
         fig = px.line(hm, x="archive_year", y="score", color="hospital", markers=True,
                       color_discrete_map=UR_COLORS, labels={"archive_year": "data year"})
         fig.add_trace(go.Scatter(x=nat.index, y=nat[m], name="national mean", mode="lines",
                                  line=dict(color="grey", dash="dash")))
-        for _, r in fc[fc.measure.eq(m) & fc.facility_id.isin(UR)].iterrows():
+        for _, r in fc[fc.measure.eq(m) & fc.facility_id.isin(sel)].iterrows():
             hn = UR[r.facility_id]
             fig.add_trace(go.Scatter(x=[LAST_YEAR, FC_YEAR], y=[r.current, r.forecast], mode="lines+markers",
                                      line=dict(dash="dot", color=UR_COLORS[hn]),
                                      marker=dict(symbol="circle-open", size=9), showlegend=False,
                                      hovertemplate=f"{hn} {FC_YEAR} forecast: %{{y:.2f}}<extra></extra>"))
-        fig.update_layout(height=360, margin=dict(l=0, r=0, t=10, b=0), xaxis_dtick=1,
-                          yaxis_title=f"{m} ({'higher' if hb.get(m, True) else 'lower'} is better)")
-        st.plotly_chart(fig, **WIDE)
+        show_chart(fig, height=360, xaxis_dtick=1, legend_title_text="",
+                   yaxis_title=f"{m} ({'higher' if hb.get(m, True) else 'lower'} is better)")
 
         with st.expander("Backtest by measure and year"):
             if val.empty:
                 st.write("Not enough history to backtest.")
             else:
                 st.dataframe(val.round(3), **WIDE, hide_index=True)
-                st.caption("Each target year is predicted by a model trained only on earlier year-pairs. "
-                           "Bias = actual − forecast (positive means the model under-predicts).")
+                st.caption("Walk-forward validation: each target year is predicted by a model trained only on "
+                           "earlier year-pairs. No-change MAE is the persistence baseline. "
+                           "Bias = mean error, actual − forecast (positive means the model under-predicts).")
 
 
 # ---------------------------------- Methods --------------------------------------
 with tabs[-1]:
-    st.subheader("Pipeline")
-    st.markdown(f"""
+    p1, p2 = st.columns(2)
+    with p1:
+        st.subheader("Pipeline")
+        st.markdown(f"""
 1. **Measures:** `{Path(measures_path).name}`, one row per hospital × year × measure, one CMS release per year
    ({', '.join(f'{y}: {d}' for y, d in REL.items())}). PSI-04 counts toward Mortality, as CMS does. Hybrid_HWM is included in Mortality for the years CMS's own Mortality group has 8 measures (2026), as in `notebooks/overall_star.ipynb`. This is what makes St. James eligible.
 2. **Standardize:** z-score each measure across hospitals within each year, flipped so higher = better.
@@ -1160,14 +1341,30 @@ with tabs[-1]:
 5. **Eligibility:** ≥ 3 groups including Mortality or Safety. Peer groups are the number of groups (3, 4, 5).
 6. **Stars:** k-means (5 clusters) on the summary score within year × peer group, tails trimmed at 0.125%,
    seeded at the quintile medians.
-7. **Overall forecast:** target = the published star at the first CMS refresh after the data release.
-   Trained on data years 2020+, then applied to {LAST_YEAR}.
+7. **Overall forecast:** classification; target = the published star at the first CMS refresh after the data
+   release. Trained on data years 2020+, then applied to {LAST_YEAR}. Validated with walk-forward backtests.
 8. **Group forecasts:** next-year group score from this year's score and its 1-year change (linear regression).
    For each measure: the next-year gap to the national mean, from this year's gaps on every measure in the
    group plus log volume (linear regression, missing values filled with the median). This is the same method as the
    Patient experience notebook. Whether a forecast counts as improving or worsening follows the measure's
    direction from step 2.
 """)
+    with p2:
+        st.subheader("Known limitations")
+        st.markdown(f"""
+- **Safety:** HAI measures are missing for releases 2021-01 through 2026-05, so Safety is absent in 2021–2025 and the
+  star models drop it (present in < 50% of training rows). The Safety tab only has the years where it exists.
+- **2022 release:** lacks MORT_30_PN, PSI_04 and PSI_90, which knocks some hospitals out of eligibility that year.
+- **The rebuild is approximate:** it matches the published star about 55% of the time, so the model uses the current
+  published star as an input, alongside the rebuilt scores.
+- **Overlapping windows:** consecutive years share data. The gap-1 backtest checks for temporal leakage.
+- **Patient experience:** CMS retired 2 of the 8 HCAHPS measures in 2026, so only the 6 remaining are forecast.
+- **Cutoffs and national levels** are assumed to stay where they are in {LAST_YEAR}. The proposed {FC_YEAR} Safety
+  penalty is flagged, not applied.
+""")
+
+    st.divider()
+    st.subheader("Data checks")
     c1, c2 = st.columns(2)
     elig = H[H.eligible].groupby(["archive_year", "peer_group"]).size().unstack(fill_value=0)
     elig.columns = [f"{int(c)} groups" for c in elig.columns]
@@ -1181,16 +1378,3 @@ with tabs[-1]:
     if MT is not None:
         st.markdown("**Reconstructed star vs the published star at the next refresh**")
         st.dataframe(MT[1], **WIDE, hide_index=True)
-
-    st.subheader("Known limitations")
-    st.markdown(f"""
-- **Safety:** HAI measures are missing for releases 2021-01 through 2026-05, so Safety is absent in 2021–2025 and the
-  star models drop it (present in < 50% of training rows). The Safety tab only has the years where it exists.
-- **2022 release:** lacks MORT_30_PN, PSI_04 and PSI_90, which knocks some hospitals out of eligibility that year.
-- **The rebuild is approximate:** it matches the published star about 55% of the time, so the model uses the current
-  published star as an input, alongside the rebuilt scores.
-- **Overlapping windows:** consecutive years share data. The gap-1 backtest checks whether this inflates accuracy.
-- **Patient experience:** CMS retired 2 of the 8 HCAHPS measures in 2026, so only the 6 remaining are forecast.
-- **Cutoffs and national levels** are assumed to stay where they are in {LAST_YEAR}. The proposed {FC_YEAR} Safety
-  penalty is flagged, not applied.
-""")
