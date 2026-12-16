@@ -6,6 +6,9 @@ Inputs (run from anywhere; paths are resolved from the repo root):
   data/interim/readm_long.parquet             Readmission
   data/interim/mortality_safety_wide.csv      Mortality + Safety
 
+The three data/interim files are not in git, and the code that makes them is not in this repo.
+Output columns are described in data/README.md.
+
 Run:  python scripts/merge.py
 """
 from pathlib import Path
@@ -17,7 +20,9 @@ INTERIM = ROOT / "data" / "interim"
 PROCESSED = ROOT / "data" / "processed"
 
 
-def fid(s): return s.astype(str).str.replace(r'\.0$','',regex=True).str.strip().str.zfill(6)
+def fid(s):
+    """Facility IDs as six-character text, with leading zeros restored."""
+    return s.astype(str).str.replace(r'\.0$','',regex=True).str.strip().str.zfill(6)
 COLS=['group','facility_id','facility_name','state','archive_year','measure','score','volume','end_date']
 
 pe=pd.read_parquet(PROCESSED/'pe_star.parquet')

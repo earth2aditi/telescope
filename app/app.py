@@ -30,7 +30,7 @@ no matter which folder you launch it from):
 
 Run (from the repo root):
 
-    pip install -r requirements.txt
+    pip install -r app/requirements.txt
     streamlit run app/app.py
 
 If the measure table has no Hybrid_HWM rows, the app adds them from the zips itself, the same
@@ -70,6 +70,7 @@ PROJECT = APP_DIR.parent                           # telescope (repo root)
 DATA_DIR = PROJECT / "data" / "raw"                # CMS annual zips (not in git)
 PROCESSED = PROJECT / "data" / "processed"         # measure table, published stars (in git)
 CACHE_DIR = PROJECT / "data" / "interim"           # app's scratch cache (not in git)
+REFRESH_DIR = PROJECT / "data" / "refresh_data"     # quarterly CMS refresh files (in git)
 MEASURE_FILES = ["all_groups_long_with_hwm.parquet", "all_groups_long.parquet"]
 
 
@@ -133,6 +134,10 @@ REFRESH = pd.to_datetime(["2020-01-04", "2021-04-28", "2022-07-06", "2023-07-06"
                           "2024-07-31", "2025-08-14", "2026-05-13"])
 LAST_YEAR = max(REL)
 FC_YEAR = LAST_YEAR + 1
+# Quarterly refresh files can stand in for LAST_YEAR's data until CMS next updates the stars. CMS has done that as
+# early as late April, so later files are ignored. After the update, add the new year to REL and REFRESH instead.
+REFRESH_CUTOFF = pd.Timestamp(FC_YEAR, 4, 15)
+USE_REFRESH_BY_DEFAULT = False   # True = open the dashboard on the newest refresh file
 STAR_TEST_YEARS = [2022, 2023, 2024, 2025]
 DOMAIN_TEST_YEARS = [2022, 2023, 2024, 2025, 2026]  # target years for the group/measure backtests
 
@@ -157,6 +162,7 @@ WIDE = {"width": "stretch"} if _V >= (1, 50) else {"use_container_width": True}
 # Helpers
 # ----------------------------------------------------------------------------------
 def zscore(x):
+    """Standardize to mean 0, SD 1. Returns zeros when every value is the same."""
     sd = x.std()
     return (x - x.mean()) / sd if sd > 0 else x * 0.0
 
@@ -177,6 +183,7 @@ def assign_stars(scores):
 
 
 def make_star_model(kind):
+    """Return an unfitted star classifier: 'logit' or 'gbm' (gradient-boosted trees)."""
     if kind == "logit":
         # missing group -> 0 (national average) plus a missing-indicator column
         return make_pipeline(SimpleImputer(strategy="constant", fill_value=0, add_indicator=True),
@@ -191,12 +198,14 @@ def usable_cols(tr, cols):
 
 
 def fit_star_model(tr, cols, kind):
+    """Fit on rows with a known next_star. Returns (model, the columns it actually used)."""
     cols = usable_cols(tr, cols)
     model = make_star_model(kind).fit(tr[cols], tr.next_star.astype(int))
     return model, cols
 
 
 def star_score(p, y):
+    """Accuracy of predicted stars p against published stars y: exact %, within one star %, and MAE."""
     d = np.abs(np.asarray(p, float) - np.asarray(y, float))
     return {"exact_%": 100 * (d == 0).mean(), "within1_%": 100 * (d <= 1).mean(), "mae": d.mean()}
 
@@ -223,6 +232,7 @@ def shift_groups(rows, shifts):
 
 
 def ur_name(fid):
+    """Short name for a UR hospital; any other facility ID is returned unchanged."""
     return UR.get(fid, fid)
 
 
@@ -230,6 +240,7 @@ def ur_name(fid):
 # Data loading (cached)
 # ----------------------------------------------------------------------------------
 def _walk_csvs(zf, prefix=""):
+    """Yield (path, bytes) for every CSV in a zip, including zips nested inside it."""
     for n in zf.namelist():
         if "__MACOSX" in n:
             continue
@@ -241,6 +252,7 @@ def _walk_csvs(zf, prefix=""):
 
 
 def _norm_cols(df):
+    """Trim and lowercase column names so headers match across CMS releases."""
     df.columns = [c.replace("﻿", "").strip().lower() for c in df.columns]
     return df
 
@@ -285,8 +297,64 @@ def add_hybrid_hwm(data_root, cache_path):
     return HWM, sorted(use_years)
 
 
+def latest_refresh():
+    """Newest usable quarterly refresh file as (path, run date), or None.
+    Only dashboard_refresh_* files count; the older cleaned_refresh_* files are in a different format."""
+    found = []
+    for p in REFRESH_DIR.glob("dashboard_refresh_*.parquet"):
+        d = pd.to_datetime(p.stem.removeprefix("dashboard_refresh_"), format="%Y_%m_%d", errors="coerce")
+        if pd.notna(d) and pd.Timestamp(REL[LAST_YEAR]) < d < REFRESH_CUTOFF:
+            found.append((d, p))
+    if not found:
+        return None
+    d, p = max(found)
+    return p, d
+
+
+@st.cache_resource(show_spinner="Applying the latest CMS refresh…")
+def apply_refresh(base_path, refresh_path, base_mtime, refresh_mtime):
+    """Swap LAST_YEAR's rows for the refresh file's and save the result in data/interim. Returns its path.
+    Every later step is cached by file path, so a separate file keeps the two versions apart.
+    The mtimes are only there to redo this when either input changes."""
+    base, new = pd.read_parquet(base_path), pd.read_parquet(refresh_path)
+    base["archive_year"] = base.archive_year.astype(int)
+    out = pd.concat([base[base.archive_year.ne(LAST_YEAR)].assign(score=lambda d: pd.to_numeric(d.score, errors="coerce")),
+                     new.assign(archive_year=LAST_YEAR)[list(base.columns)]], ignore_index=True)
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    path = CACHE_DIR / f"measures_with_{Path(refresh_path).stem}.parquet"
+    out.to_parquet(path, index=False)
+    return str(path)
+
+
+@st.cache_resource(show_spinner=False)
+def cleanliness_history():
+    """Cleanliness on its own for past years, as rows like the measure table's.
+
+    Refresh files have 'Cleanliness' where earlier years have 'Cleanliness & quietness', because CMS dropped the
+    Quietness score. Comparing the two would show a false jump, so measure-level trends use this history instead.
+    Past group scores and stars still use the pair, as CMS did."""
+    p = PROCESSED / "pe_long.parquet"
+    if not p.exists():
+        return None
+    d = pd.read_parquet(p)
+    d = d[d.hcahps_measure_id.eq("H_CLEAN_LINEAR_SCORE") & d.archive_year.lt(LAST_YEAR) & d.linear_score.notna()]
+    return pd.DataFrame({"group": PE, "facility_id": d.facility_id, "facility_name": d.facility_name, "state": d.state,
+                         "archive_year": d.archive_year.astype(int), "measure": "Cleanliness", "score": d.linear_score,
+                         "volume": d.n_surveys, "end_date": d.end_date, "higher_better": True})
+
+
+def like_for_like(S):
+    """Measure rows with past Cleanliness added when LAST_YEAR reports Cleanliness alone (see cleanliness_history)."""
+    if not (S.archive_year.eq(LAST_YEAR) & S.measure.eq("Cleanliness")).any():
+        return S
+    hist = cleanliness_history()
+    return S if hist is None else pd.concat([S, hist], ignore_index=True)
+
+
 @st.cache_resource(show_spinner="Loading the combined measure table…")
 def load_measures(path, data_root):
+    """Load the combined measure table (columns in data/README.md), adding Hybrid_HWM if it is missing.
+    What happened with Hybrid_HWM is recorded in ALL.attrs["hwm_note"]."""
     ALL = pd.read_parquet(path)
     ALL["facility_id"] = ALL.facility_id.astype(str).str.replace(r"\.0$", "", regex=True).str.zfill(6)
     ALL["archive_year"] = ALL.archive_year.astype(int)
@@ -306,6 +374,8 @@ def load_measures(path, data_root):
 
 @st.cache_resource(show_spinner="Reading published stars from the CMS zips (first run only, a few minutes)…")
 def load_published(data_root, cache_path):
+    """Published overall star per hospital and CMS release: release, facility_id, pub_star.
+    Reads cache_path if it exists; otherwise reads the CMS zips and writes it. None if neither is available."""
     cache = Path(cache_path)
     if cache.exists():
         PUB = pd.read_parquet(cache)
@@ -357,6 +427,15 @@ def load_published(data_root, cache_path):
 # ----------------------------------------------------------------------------------
 @st.cache_resource(show_spinner="Rebuilding the CMS star calculation…")
 def reconstruct(measures_path, data_root, min_meas):
+    """Rebuild the CMS star for every hospital and year.
+
+    min_meas is the number of measures a group needs to count. Returns:
+      S      measure scores with z-scores (+ = better)
+      G      group scores
+      H      summary score and eligibility for every hospital-year
+      E      eligible hospital-years with their reconstructed star
+      names  latest facility_name and state per facility_id
+    """
     ALL = load_measures(measures_path, data_root).copy()
     ALL.loc[ALL.measure.eq("PSI_04"), "group"] = "Mortality"
 
@@ -397,6 +476,12 @@ def reconstruct(measures_path, data_root, min_meas):
 # ----------------------------------------------------------------------------------
 @st.cache_resource(show_spinner="Linking reconstructed and published stars…")
 def model_table(measures_path, min_meas, data_root, pub_cache):
+    """Build the star model's data: one row per eligible hospital and data year, 2020 onward.
+
+    cur_star is the star in force at the data release; next_star (the target) is the star at the next refresh.
+    Returns (table, reconstruction accuracy by year, expected releases that were not found),
+    or None when there are no published stars.
+    """
     S, G, H, E, names = reconstruct(measures_path, data_root, min_meas)
     PUB = load_published(data_root, pub_cache)
     if PUB is None:
@@ -447,6 +532,8 @@ def model_table(measures_path, min_meas, data_root, pub_cache):
 
 @st.cache_data(show_spinner="Backtesting the star model…")
 def star_backtest(measures_path, min_meas, data_root, pub_cache, fset, kind, gap):
+    """Walk-forward accuracy of the model and two baselines for each year in STAR_TEST_YEARS.
+    gap = data years skipped between the last training year and the test year."""
     X = model_table(measures_path, min_meas, data_root, pub_cache)[0]
     LAB = X.dropna(subset=["next_star", "cur_star"])
     res = []
@@ -466,6 +553,8 @@ def star_backtest(measures_path, min_meas, data_root, pub_cache, fset, kind, gap
 
 @st.cache_resource(show_spinner="Fitting the forecast model…")
 def star_forecast(measures_path, min_meas, data_root, pub_cache, fset, kind):
+    """Fit on every labeled year and forecast the next refresh from LAST_YEAR data.
+    Returns (model, columns used, star classes, forecasts with p1..p5, pred_star and exp_star)."""
     X = model_table(measures_path, min_meas, data_root, pub_cache)[0]
     LAB = X.dropna(subset=["next_star", "cur_star"])
     model, used = fit_star_model(LAB, FSETS[fset], kind)
@@ -480,6 +569,7 @@ def star_forecast(measures_path, min_meas, data_root, pub_cache, fset, kind):
 
 
 def predict_probs(model, used, classes, rows):
+    """Star probabilities for the given rows, one column per star."""
     P = model.predict_proba(rows[used])
     return pd.DataFrame(P, index=rows.index, columns=[int(c) for c in classes])
 
@@ -526,7 +616,7 @@ def group_score_forecast(measures_path, data_root, min_meas, group):
 @st.cache_data(show_spinner="Forecasting each measure…")
 def measure_forecast(measures_path, data_root, min_meas, group):
     """Per measure: next-year score = national mean now + predicted deviation (the PE notebook method)."""
-    S = reconstruct(measures_path, data_root, min_meas)[0]
+    S = like_for_like(reconstruct(measures_path, data_root, min_meas)[0])
     d = S[S.group.eq(group)]
     W = d.pivot_table(index=["archive_year", "facility_id"], columns="measure", values="score", aggfunc="first")
     if LAST_YEAR not in W.index.get_level_values(0):
@@ -634,6 +724,7 @@ STATUS_COLORS = {"Better": "#2166ac", "Same": "#80cdc1", "Worse": "#d6604d"}
 
 
 def mname(m):
+    """Plain-English measure name, or '' when a measure code has none."""
     return (MEASURE_NAMES.get(m) or MEASURE_NAMES.get(re.sub(r"_SIR$", "", m))
             or (m if " " in m else ""))
 
@@ -650,7 +741,8 @@ def snapshot_table(measures_path, data_root, min_meas, fid, year):
     h = yr[yr.facility_id.eq(fid)][["group", "measure", "score", "z", "higher_better"]].set_index("measure")
     if h.empty:
         return h
-    p = S[S.archive_year.eq(year - 1) & S.facility_id.eq(fid)].set_index("measure").score.rename("prev score")
+    prev = like_for_like(S) if year == LAST_YEAR else S
+    p = prev[prev.archive_year.eq(year - 1) & prev.facility_id.eq(fid)].set_index("measure").score.rename("prev score")
     T = h.join(nat).join(ny).join(p)
     chg = T.score - T["prev score"]
     better_dir = better_change(chg, T.higher_better.astype(bool))  # + = better, whichever way the measure runs
@@ -750,6 +842,7 @@ def box():
 
 
 def how_to_read(text, label="How to read this"):
+    """Collapsed expander holding a chart's explanation."""
     with st.expander(label):
         st.markdown(text)
 
@@ -773,6 +866,14 @@ with st.sidebar:
                         help="The slides use 'Summary score + current star'.")
     kind = KINDS[st.radio("Model", list(KINDS), index=0)]
 
+    RF, use_refresh = latest_refresh(), False
+    if RF:
+        use_refresh = st.radio(
+            f"{LAST_YEAR} data", [False, True], index=int(USE_REFRESH_BY_DEFAULT),
+            format_func=lambda v: f"CMS refresh, {RF[1]:%Y-%m-%d}" if v else f"Release {REL[LAST_YEAR]}",
+            help=f"The refresh replaces {LAST_YEAR}'s measures with newer CMS data. Earlier years, the published "
+                 "stars and the star model's training data stay the same.")
+
     with st.expander("Settings"):
         gap = st.radio("Backtest gap / embargo (years skipped before test year)", [0, 1], index=0,
                        horizontal=True, help="Gap 1 checks for temporal leakage from overlapping measure windows.")
@@ -790,6 +891,10 @@ if not Path(measures_path).exists():
              "in the sidebar.")
     st.stop()
 
+if use_refresh:
+    measures_path = apply_refresh(measures_path, str(RF[0]), Path(measures_path).stat().st_mtime, RF[0].stat().st_mtime)
+DATA_LABEL = f"CMS refresh {RF[1]:%Y-%m-%d}" if use_refresh else f"release {REL[LAST_YEAR]}"
+
 S, G, H, E, NAMES = reconstruct(measures_path, data_root, int(min_meas))
 _hwm_note = load_measures(measures_path, data_root).attrs.get("hwm_note", "")
 if _hwm_note.startswith("⚠"):  # only speak up when Hybrid_HWM is missing
@@ -803,9 +908,13 @@ if MT is None:
 # Layout
 # ----------------------------------------------------------------------------------
 st.title("UR Medicine: CMS Overall Star Rating forecast")
-st.caption(f"Data year {LAST_YEAR} (release {REL[LAST_YEAR]}) → forecast for the next CMS refresh "
+st.caption(f"Data year {LAST_YEAR} ({DATA_LABEL}) → forecast for the next CMS refresh "
            f"(expected mid-{FC_YEAR}). All U.S. hospitals train the models; the six UR Medicine "
            "hospitals are the cases shown.")
+if use_refresh:
+    st.info(f"Showing refreshed {LAST_YEAR} data. Patient experience uses Cleanliness alone, because CMS no longer "
+            "publishes the Quietness score. Infection scores may not be comparable with earlier years. "
+            f"Switch back to release {REL[LAST_YEAR]} in the sidebar.")
 
 tabs = st.tabs(["Hospital snapshot", "Star forecast"] + GROUPS + ["Methods & data checks"])
 
