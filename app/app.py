@@ -859,7 +859,7 @@ def mlabel(m, width=None):
 # ----------------------------------------------------------------------------------
 with st.sidebar:
     st.title("Star forecast")
-    st.caption(f"Data year {LAST_YEAR}; next Center for Medicaid Services refresh: mid-{FC_YEAR})")
+    st.caption(f"Data year {LAST_YEAR}; next CMS refresh: mid-{FC_YEAR}")
 
     st.markdown("**Star model**")
     fset = st.selectbox("Features (model inputs)", list(FSETS), index=0,
