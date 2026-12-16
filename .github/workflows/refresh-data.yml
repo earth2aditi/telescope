@@ -1,8 +1,10 @@
+# Downloads current CMS data and commits it to data/refresh_data/ (see cms_data_refresh.py).
+# The dashboard offers the newest file as a choice in its sidebar.
 name: Quarterly CMS Data Refresh
 
 on:
   schedule:
-    - cron: "0 6 1 */3 *"
+    - cron: "0 6 1 */3 *"  # 06:00 UTC on Jan 1, Apr 1, Jul 1 and Oct 1
   workflow_dispatch:
 
 permissions:
